@@ -1,0 +1,21 @@
+version: '3.8'
+
+services:
+  diami:
+    image: diami:latest
+    container_name: diami-app
+    ports:
+      - "5000:443"    # Host port 5000 → Container port 443 (HTTPS)
+    volumes:
+      - ./data:/app/data
+      - ./certs:/app/certs:ro
+    environment:
+      - DB_PATH=/app/data/diami.db
+      - FLASK_ENV=production
+    restart: unless-stopped
+    networks:
+      - diami-network
+
+networks:
+  diami-network:
+    driver: bridge
