@@ -80,7 +80,7 @@ https://<YOUR_COMPUTER_IP>:5000
 
 #### iOS Safari
 1. Open Safari
-2. Navigate to `https://<YOUR_IP>:443`
+2. Navigate to `https://<YOUR_IP>` (haproxy on server)
 3. You'll see a certificate warning
 4. Tap "Show Details"
 5. Tap "Visit Website" to proceed
@@ -88,7 +88,7 @@ https://<YOUR_COMPUTER_IP>:5000
 
 #### Android Chrome
 1. Open Chrome
-2. Navigate to `https://<YOUR_IP>:443`
+2. Navigate to `https://<YOUR_IP>` (haproxy on server)
 3. You'll see "Your connection is not private"
 4. Tap "Advanced"
 5. Tap "Proceed to (unsafe)"
@@ -102,66 +102,62 @@ The `docker-compose.yml` file includes:
 
 ```yaml
 ports:
-  - "5000:5000"    # HTTP fallback
-  - "443:443"      # HTTPS primary
+  - "5000:443"    # Host 5000 → Container 443 (HTTPS only)
 
 volumes:
   - ./certs:/app/certs:ro  # Mount certificates (read-only)
 ```
+
+Port mapping explanation:
+- Container listens on 443 (HTTPS only)
+- Host port 5000 maps to container port 443
+- External traffic through haproxy on server (listens on 443, forwards to host:5000)
 
 ### Dockerfile
 
 The `Dockerfile` includes:
 
 ```dockerfile
-EXPOSE 5000 443
+EXPOSE 443
 
-CMD ["sh", "-c", "if [ -f /app/certs/key.pem ] && [ -f /app/certs/cert.pem ]; then gunicorn --bind 0.0.0.0:443 --certfile=/app/certs/cert.pem --keyfile=/app/certs/key.pem --workers 2 --timeout 30 app:app; else gunicorn --bind 0.0.0.0:5000 --workers 2 --timeout 30 app:app; fi"]
+CMD ["sh", "-c", "gunicorn --bind 0.0.0.0:443 --certfile=/app/certs/cert.pem --keyfile=/app/certs/key.pem --workers 2 --timeout 30 app:app"]
 ```
 
 **Logic**:
-1. Checks if SSL certificates exist at `/app/certs/`
-2. If **yes**: Runs on HTTPS (port 443)
-3. If **no**: Falls back to HTTP (port 5000)
+- Always runs HTTPS on port 443 (certificates required)
+- Gunicorn binds to 0.0.0.0:443 (all interfaces)
+- Container assumes certs are mounted at `/app/certs/`
 
 ## API Endpoints
 
-All endpoints work identically over HTTPS and HTTP:
+All endpoints work identically over HTTPS (port 443).
 
 ### HTTPS Examples
 
 ```bash
+# Local testing via host port 5000 (maps to container 443)
 # Log an event
-curl -sk -X POST https://localhost:443/api/log \
+curl -sk -X POST https://localhost:5000/api/log \
   -H "Content-Type: application/json" \
   -d '{"event_type":"Milk"}'
 
 # Retrieve today's events
-curl -sk https://localhost:443/api/events
+curl -sk https://localhost:5000/api/events
 
 # Delete an event
-curl -sk -X DELETE https://localhost:443/api/events/1
+curl -sk -X DELETE https://localhost:5000/api/events/1
 
 # Health check
-curl -sk https://localhost:443/health
+curl -sk https://localhost:5000/health
 ```
 
-### HTTP Examples (Fallback)
+### Haproxy Access (from other devices)
 
 ```bash
-# Log an event
-curl -X POST http://localhost:5000/api/log \
+# Via haproxy on server (standard HTTPS port 443)
+curl -k -X POST https://<SERVER_IP>/api/log \
   -H "Content-Type: application/json" \
   -d '{"event_type":"Milk"}'
-
-# Retrieve today's events
-curl http://localhost:5000/api/events
-
-# Delete an event
-curl -X DELETE http://localhost:5000/api/events/1
-
-# Health check
-curl http://localhost:5000/health
 ```
 
 ## Troubleshooting
@@ -174,27 +170,29 @@ curl http://localhost:5000/health
 
 ### Container Running on HTTP Instead of HTTPS
 
-**Problem**: Container running on port 5000 instead of 443.
+**Problem**: Container seems to not be running on HTTPS.
 
-**Cause**: SSL certificate files missing or not mounted.
+**Cause**: This shouldn't happen with current setup—container always requires HTTPS.
 
 **Solution**:
 1. Verify certificates exist: `ls -la /home/ymeer/project/diami/certs/`
 2. Verify volume mount in `docker-compose.yml`: `- ./certs:/app/certs:ro`
 3. Restart container: `docker compose down && docker compose up -d`
 4. Check logs: `docker compose logs diami-app`
+5. Verify port mapping: `docker ps --filter "name=diami"` (should show `5000->443/tcp`)
 
 ### HTTPS Connection Refused
 
-**Problem**: Connection to port 443 refused.
+**Problem**: Connection to port 5000 (or 443 on haproxy) refused.
 
-**Cause**: Container not running or HTTPS not enabled.
+**Cause**: Container not running, wrong port mapping, or network issue.
 
 **Solution**:
 1. Check container status: `docker ps | grep diami`
-2. Check logs: `docker compose logs diami-app`
-3. Verify port mapping: `docker ps --filter "name=diami"`
-4. Try HTTP fallback: `curl http://localhost:5000/health`
+2. Verify port mapping: `docker ps --filter "name=diami"` (should show `5000->443/tcp`)
+3. Check logs: `docker compose logs diami-app`
+4. Verify certificates mounted: `docker exec diami-app ls /app/certs/`
+5. Test health locally: `curl -sk https://localhost:5000/health`
 
 ### Browser Shows "NET::ERR_CERT_AUTHORITY_INVALID"
 
@@ -253,9 +251,10 @@ cp /etc/letsencrypt/live/yourdomain.com/privkey.pem certs/key.pem
 | Action | Command |
 |--------|---------|
 | Start with HTTPS | `docker compose up -d` |
-| Access via HTTPS (mobile) | `https://<IP>:443` |
-| Access via HTTP (fallback) | `http://<IP>:5000` |
-| Test HTTPS health | `curl -sk https://localhost:443/health` |
+| Access via haproxy (mobile) | `https://<SERVER_IP>` (standard 443) |
+| Access direct container (testing) | `https://<SERVER_IP>:5000` |
+| Test HTTPS health | `curl -sk https://localhost:5000/health` |
+| Check port mapping | `docker ps --filter "name=diami"` |
 | Check certificate | `openssl x509 -in certs/cert.pem -text` |
 | Regenerate cert | `cd certs && openssl req -x509 ...` |
 | View container logs | `docker compose logs -f diami-app` |

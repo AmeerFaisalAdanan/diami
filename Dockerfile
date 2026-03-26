@@ -36,7 +36,7 @@ ENV PATH=/root/.local/bin:$PATH \
 
 # Health check (HTTPS on internal port 443)
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider https://localhost:443/ --no-check-certificate 2>/dev/null || exit 1
+    CMD python3 -c "import urllib.request, ssl; ssl._create_default_https_context = ssl._create_unverified_context; urllib.request.urlopen('https://localhost:443/health', timeout=2)" 2>/dev/null || exit 1
 
 # Expose port (443 inside container, mapped to 5000 on host)
 EXPOSE 443
